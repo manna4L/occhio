@@ -1,0 +1,72 @@
+name: Occhio
+options:
+  bundleIdPrefix: app.occhio
+  deploymentTarget:
+    iOS: "17.2"
+
+packages:
+  MetaWearables:
+    url: https://github.com/meta/meta-wearables-dat-ios
+    exactVersion: 1.2.0
+
+targets:
+  Occhio:
+    type: application
+    platform: iOS
+    sources:
+      - Sources
+    dependencies:
+      - package: MetaWearables
+        product: MWDATCore
+      - package: MetaWearables
+        product: MWDATCamera
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.occhio.assistente
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        # "0" va bene in modalità sviluppatore; per i canali di test
+        # servono i valori del Wearables Developer Center.
+        META_APP_ID: "0"
+        CLIENT_TOKEN: ""
+    info:
+      path: Generated/Info.plist
+      properties:
+        CFBundleDisplayName: Occhio
+        CFBundleDevelopmentRegion: it
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        UIBackgroundModes:
+          - audio
+          - bluetooth-central
+          - bluetooth-peripheral
+        CFBundleURLTypes:
+          - CFBundleTypeRole: Editor
+            CFBundleURLName: $(PRODUCT_BUNDLE_IDENTIFIER)
+            CFBundleURLSchemes:
+              - occhio
+        MWDAT:
+          AppLinkURLScheme: "occhio://"
+          MetaAppID: $(META_APP_ID)
+          ClientToken: $(CLIENT_TOKEN)
+          TeamID: $(DEVELOPMENT_TEAM)
+          Analytics:
+            OptOut: true
+        NSBluetoothAlwaysUsageDescription: Serve per collegarsi agli occhiali.
+        NSBluetoothPeripheralUsageDescription: Serve per collegarsi agli occhiali.
+        NSLocalNetworkUsageDescription: Serve per ricevere le immagini dagli occhiali via Wi-Fi.
+        NSBonjourServices:
+          - _bonjour._tcp
+        NSMicrophoneUsageDescription: Serve per ascoltare le tue domande.
+        NSSpeechRecognitionUsageDescription: Serve per trascrivere le tue domande.
+        NSCameraUsageDescription: Serve per usare la fotocamera degli occhiali.
+    entitlements:
+      path: Generated/Occhio.entitlements
+      properties:
+        com.apple.developer.networking.HotspotConfiguration: true
+        com.apple.developer.networking.wifi-info: true
