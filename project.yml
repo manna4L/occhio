@@ -45,6 +45,10 @@ targets:
           - audio
           - bluetooth-central
           - bluetooth-peripheral
+          - external-accessory
+        # Immagini via Bluetooth: non richiede un account Apple a pagamento.
+        UISupportedExternalAccessoryProtocols:
+          - com.meta.ar.wearable
         CFBundleURLTypes:
           - CFBundleTypeRole: Editor
             CFBundleURLName: $(PRODUCT_BUNDLE_IDENTIFIER)
@@ -65,8 +69,3 @@ targets:
         NSMicrophoneUsageDescription: Serve per ascoltare le tue domande.
         NSSpeechRecognitionUsageDescription: Serve per trascrivere le tue domande.
         NSCameraUsageDescription: Serve per usare la fotocamera degli occhiali.
-    entitlements:
-      path: Generated/Occhio.entitlements
-      properties:
-        com.apple.developer.networking.HotspotConfiguration: true
-        com.apple.developer.networking.wifi-info: true
