@@ -53,36 +53,8 @@ final class VoiceIO {
         guard let recognizer, recognizer.isAvailable else {
             throw AppError("Riconoscimento vocale italiano non disponibile.")
         }
-        stopListening()
-        listenID += 1
-        let id = listenID
-        transcript = ""
-        lastChange = Date()
-        finished = false
-
-        let request = SFSpeechAudioBufferRecognitionRequest()
-        request.shouldReportPartialResults = true
-        // Se possibile la voce viene trascritta sull'iPhone, senza inviarla ad Apple.
-        request.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition
-        self.request = request
-
-        let engine = AVAudioEngine()
-        self.engine = engine
-        try Self.installTap(on: engine, feeding: request)
-        engine.prepare()
-        try engine.start()
         defer { stopListening() }
-
-        task = Self.recognize(recognizer, request) { [weak self] text, isDone in
-            Task { @MainActor in
-                guard let self, self.listenID == id else { return }
-                if let text, !text.isEmpty, text != self.transcript {
-                    self.transcript = text
-                    self.lastChange = Date()
-                }
-                if isDone { self.finished = true }
-            }
-        }
+        try beginListening(with: recognizer)
 
         let start = Date()
         while !finished {
@@ -97,9 +69,114 @@ final class VoiceIO {
         return transcript.isEmpty ? nil : transcript
     }
 
+    /// Resta in ascolto finché sente "Ehi Claude" (o il nome scelto). Restituisce la domanda detta
+    /// di seguito, oppure un testo vuoto se c'è stata solo la chiamata.
+    func waitForWakePhrase() async throws -> String {
+        // L'ascolto continuo deve restare sull'iPhone, senza inviare audio ad Apple.
+        guard let recognizer, recognizer.supportsOnDeviceRecognition else {
+            throw AppError("Per usare «Ehi Claude» attiva la dettatura in italiano nelle Impostazioni della tastiera.")
+        }
+        defer { stopListening() }
+        var failures = 0
+        while true {
+            guard try await waitUntil(seconds: 15, { isUsingGlasses }) else {
+                throw AppError("Occhiali scollegati. Ho smesso di ascoltare.")
+            }
+            let start = Date()
+            do {
+                try beginListening(with: recognizer)
+                if let question = try await followWakePhrase(since: start) { return question }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // Per esempio durante una telefonata: si riprova per circa un minuto.
+                try? session.setActive(true)
+            }
+            if Date().timeIntervalSince(start) < 1 {
+                failures += 1
+                guard failures < 30 else { throw AppError("L'ascolto si è interrotto. Riattiva «Ehi Claude».") }
+                try await Task.sleep(for: .seconds(2))
+            } else {
+                failures = 0
+            }
+        }
+    }
+
+    /// Restituisce nil quando conviene ricominciare l'ascolto da capo.
+    private func followWakePhrase(since start: Date) async throws -> String? {
+        var heard = false
+        while true {
+            try await Task.sleep(for: .milliseconds(100))
+            let now = Date()
+            let quiet = now.timeIntervalSince(lastChange)
+            let elapsed = now.timeIntervalSince(start)
+            let question = Self.textAfterWakePhrase(in: transcript)
+            if question != nil { heard = true }
+
+            if heard {
+                // Dopo una pausa la trascrizione può ripartire senza "Ehi Claude".
+                if finished || quiet > 1.5 || elapsed > 80 { return question ?? transcript }
+            } else if finished || !isUsingGlasses || elapsed > 50 || (!transcript.isEmpty && quiet > 3) {
+                return nil
+            }
+        }
+    }
+
+    private static func textAfterWakePhrase(in text: String) -> String? {
+        // "Claude" è un nome straniero: si accettano anche le trascrizioni più comuni.
+        let name = Prefs.name
+        let names = name.lowercased() == "claude"
+            ? "claude|claud|cloud|clod|clode|klod"
+            : NSRegularExpression.escapedPattern(for: name)
+        let pattern = #"\b(ehi|ehy|hey|hei|ei|ey|eh)[\s,.!]+("# + names + #")\b"#
+        guard let match = text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) else {
+            return nil
+        }
+        return String(text[match.upperBound...])
+            .trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+    }
+
+    private var isUsingGlasses: Bool {
+        session.currentRoute.inputs.contains { $0.portType == .bluetoothHFP }
+    }
+
+    private func beginListening(with recognizer: SFSpeechRecognizer) throws {
+        stopListening()
+        listenID += 1
+        let id = listenID
+        transcript = ""
+        lastChange = Date()
+        finished = false
+
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.shouldReportPartialResults = true
+        request.contextualStrings = ["Ehi \(Prefs.name)", Prefs.name]
+        // Se possibile la voce viene trascritta sull'iPhone, senza inviarla ad Apple.
+        request.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition
+        self.request = request
+
+        let engine = AVAudioEngine()
+        self.engine = engine
+        try Self.installTap(on: engine, feeding: request)
+        engine.prepare()
+        try engine.start()
+
+        task = Self.recognize(recognizer, request) { [weak self] text, isDone in
+            Task { @MainActor in
+                guard let self, self.listenID == id else { return }
+                if let text, !text.isEmpty, text != self.transcript {
+                    self.transcript = text
+                    self.lastChange = Date()
+                }
+                if isDone { self.finished = true }
+            }
+        }
+    }
+
     func speak(_ text: String) async throws {
         let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = AVSpeechSynthesisVoice(language: "it-IT")
+        utterance.voice = Prefs.voice
+        utterance.rate = Prefs.rate
         synthesizer.speak(utterance)
         do {
             repeat {

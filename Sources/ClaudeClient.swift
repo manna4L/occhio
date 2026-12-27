@@ -1,26 +1,77 @@
 import Foundation
 import UIKit
 
+/// Un messaggio preparato da Claude, da inviare a mano da WhatsApp o da un'altra app.
+struct Draft: Equatable {
+    let recipient: String
+    let text: String
+
+    /// Apre WhatsApp con il testo già scritto; la chat si sceglie lì.
+    var whatsAppURL: URL? {
+        let encoded = text.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+        return URL(string: "https://wa.me/?text=\(encoded)")
+    }
+}
+
+struct Reply {
+    let text: String
+    let draft: Draft?
+}
+
 /// Manda domanda e foto a Claude. Per Swift non esiste un SDK ufficiale,
 /// quindi si usa direttamente l'API HTTP.
 @MainActor
 final class ClaudeClient {
-    private static let model = "claude-opus-5-6"
-    private static let maxExchanges = 6
-    private static let systemPrompt = """
-        Sei un assistente vocale collegato a un paio di occhiali con fotocamera. \
-        Ogni immagine mostra ciò che la persona sta guardando nel momento della domanda. \
-        Rispondi in italiano, con una o tre frasi adatte a essere lette ad alta voce: \
-        niente elenchi, simboli o formattazione. Se la domanda chiede più dettagli, dilungati. \
-        Se l'immagine non è abbastanza chiara per rispondere, dillo e suggerisci come inquadrare meglio.
-        """
+    private static let maxMessages = 12
+    private static let draftTool = "prepara_messaggio"
+
+    private static let tools: [[String: Any]] = [[
+        "name": "prepara_messaggio",
+        "description": """
+            Mostra sul telefono la bozza di un messaggio da inviare con WhatsApp o un'altra app. \
+            Chiamalo quando la persona chiede di scrivere, mandare o rispondere a un messaggio. \
+            Nel testo correggi gli errori della trascrizione vocale e la punteggiatura, \
+            mantenendo le parole e il tono della persona. Il messaggio non viene inviato: \
+            sarà la persona a inviarlo dal telefono.
+            """,
+        "input_schema": [
+            "type": "object",
+            "properties": [
+                "testo": ["type": "string", "description": "Il testo del messaggio, pronto da inviare."],
+                "destinatario": ["type": "string", "description": "Il nome del destinatario, se è stato detto."],
+            ],
+            "required": ["testo"],
+        ],
+    ]]
 
     private var messages: [[String: Any]] = []
+    // Modello e istruzioni restano fissi per tutta la conversazione:
+    // cambiarli a metà farebbe rifiutare la richiesta.
+    private var model = Prefs.defaultModel
+    private var system = ""
 
     func reset() { messages = [] }
 
-    func ask(_ question: String, photo: Data, apiKey: String) async throws -> String {
-        if messages.count >= Self.maxExchanges * 2 { reset() }
+    /// Controlla la chiave chiedendo l'elenco dei modelli, senza generare risposte.
+    static func verify(apiKey: String) async throws {
+        var request = URLRequest(url: URL(string: "https://api.anthropic.com/v1/models")!)
+        request.timeoutInterval = 20
+        request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+        request.setValue("2026-10-21", forHTTPHeaderField: "anthropic-version")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200 else {
+            let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+            throw Self.error(status: status, json: json)
+        }
+    }
+
+    func ask(_ question: String, photo: Data, apiKey: String) async throws -> Reply {
+        if messages.count >= Self.maxMessages { reset() }
+        if messages.isEmpty {
+            model = Prefs.model
+            system = Self.systemPrompt()
+        }
 
         let userMessage: [String: Any] = [
             "role": "user",
@@ -36,15 +87,72 @@ final class ClaudeClient {
                 ["type": "text", "text": question],
             ],
         ]
-        let conversation = messages + [userMessage]
+        var conversation = messages + [userMessage]
+        var draft: Draft?
 
+        // Di norma basta un giro; ne serve un secondo quando Claude prepara un messaggio.
+        for _ in 0..<3 {
+            let json = try await send(conversation, apiKey: apiKey)
+            let stopReason = json["stop_reason"] as? String
+            if stopReason == "refusal" {
+                throw AppError("Claude non può rispondere a questa domanda.")
+            }
+            let content = json["content"] as? [[String: Any]] ?? []
+            guard !content.isEmpty else { break }
+            // La risposta va conservata intera e senza modifiche per le domande successive.
+            conversation.append(["role": "assistant", "content": content])
+
+            let calls = content.filter { $0["type"] as? String == "tool_use" }
+            if stopReason == "tool_use", !calls.isEmpty {
+                var results: [[String: Any]] = []
+                for call in calls {
+                    let input = call["input"] as? [String: Any] ?? [:]
+                    let text = (input["testo"] as? String ?? "").trimmed
+                    var result: [String: Any] = [
+                        "type": "tool_result",
+                        "tool_use_id": call["id"] as? String ?? "",
+                    ]
+                    if call["name"] as? String == Self.draftTool, !text.isEmpty {
+                        draft = Draft(recipient: (input["destinatario"] as? String ?? "").trimmed, text: text)
+                        result["content"] = """
+                            Bozza mostrata sul telefono. Non è stata inviata: la persona deve aprire \
+                            il telefono, scegliere la chat e toccare Invia. Diglielo in una frase \
+                            e rileggi il testo del messaggio.
+                            """
+                    } else {
+                        result["content"] = "Richiesta non valida: manca il testo del messaggio."
+                        result["is_error"] = true
+                    }
+                    results.append(result)
+                }
+                conversation.append(["role": "user", "content": results])
+                continue
+            }
+
+            let answer = content
+                .filter { $0["type"] as? String == "text" }
+                .compactMap { $0["text"] as? String }
+                .joined(separator: " ")
+                .trimmed
+            guard !answer.isEmpty || draft != nil else { break }
+            messages = conversation
+            return Reply(
+                text: answer.isEmpty ? "Ho preparato il messaggio. Lo trovi sul telefono." : answer,
+                draft: draft
+            )
+        }
+        throw AppError("Claude non ha dato una risposta.")
+    }
+
+    private func send(_ conversation: [[String: Any]], apiKey: String) async throws -> [String: Any] {
         let body: [String: Any] = [
-            "model": Self.model,
+            "model": model,
             "max_tokens": 16000,
-            "system": Self.systemPrompt,
+            "system": system,
             // Sforzo basso: a voce conta la rapidità.
             "output_config": ["effort": "low"],
             "fallbacks": "default",
+            "tools": Self.tools,
             "messages": conversation,
         ]
 
@@ -61,21 +169,46 @@ final class ClaudeClient {
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200 else { throw Self.error(status: status, json: json) }
+        return json
+    }
 
-        if json["stop_reason"] as? String == "refusal" {
-            throw AppError("Claude non può rispondere a questa domanda.")
+    /// Le istruzioni per Claude, costruite con le scelte fatte nelle Impostazioni.
+    private static func systemPrompt() -> String {
+        var parts = [
+            """
+            Sei \(Prefs.name), un assistente vocale collegato a un paio di occhiali con fotocamera. \
+            Ogni immagine mostra ciò che la persona sta guardando nel momento della domanda. \
+            Rispondi in italiano, con frasi scorrevoli adatte a essere lette ad alta voce: \
+            niente elenchi, simboli o formattazione.
+            """,
+        ]
+        switch Prefs.detail {
+        case "brevi":
+            parts.append("Rispondi sempre in modo breve: una o due frasi, solo l'essenziale.")
+        case "normali":
+            parts.append("""
+                Rispondi in due-quattro frasi. Quando ti chiede cosa sta guardando, di' qual è \
+                il soggetto principale e i particolari più importanti, comprese le scritte visibili.
+                """)
+        default:
+            parts.append("""
+                Quando ti chiede cosa sta guardando, dai una risposta ricca, di circa quattro-sette frasi: \
+                parti dal soggetto principale, poi descrivi i particolari che contano, leggi le scritte visibili \
+                e aggiungi ciò che è utile sapere, per esempio che cos'è, a cosa serve o la sua storia. \
+                Alle domande semplici, come un'ora o un prezzo, rispondi invece in una o due frasi.
+                """)
         }
-        let content = json["content"] as? [[String: Any]] ?? []
-        let answer = content
-            .filter { $0["type"] as? String == "text" }
-            .compactMap { $0["text"] as? String }
-            .joined(separator: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !answer.isEmpty else { throw AppError("Claude non ha dato una risposta.") }
-
-        // La risposta va conservata intera e senza modifiche per le domande successive.
-        messages = conversation + [["role": "assistant", "content": content]]
-        return answer
+        parts.append("""
+            Se riconosci un prodotto, un luogo, un'opera, una pianta o un animale, dinne il nome \
+            e segnala quando non ne sei sicuro. \
+            La domanda è trascritta dalla voce: se una parola sembra sbagliata, interpretala dal contesto. \
+            Se l'immagine non è abbastanza chiara per rispondere, dillo e suggerisci come inquadrare meglio. \
+            Non puoi leggere i messaggi ricevuti né inviarne: puoi solo preparare una bozza.
+            """)
+        if !Prefs.style.isEmpty {
+            parts.append("La persona ti ha chiesto di comportarti così: \(Prefs.style)")
+        }
+        return parts.joined(separator: " ")
     }
 
     /// Riduce la foto: meno attesa e meno costo.
