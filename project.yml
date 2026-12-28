@@ -23,7 +23,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.occhio.assistente
-        MARKETING_VERSION: "0.1.0"
+        MARKETING_VERSION: "0.3.0"
         CURRENT_PROJECT_VERSION: "1"
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1"
@@ -47,6 +47,7 @@ targets:
           - bluetooth-central
           - bluetooth-peripheral
           - external-accessory
+          - location
         # Immagini via Bluetooth: non richiede un account Apple a pagamento.
         UISupportedExternalAccessoryProtocols:
           - com.meta.ar.wearable
@@ -70,3 +71,7 @@ targets:
         NSMicrophoneUsageDescription: Serve per ascoltare le tue domande.
         NSSpeechRecognitionUsageDescription: Serve per trascrivere le tue domande.
         NSCameraUsageDescription: Serve per usare la fotocamera degli occhiali.
+        NSLocationWhenInUseUsageDescription: Serve per rispondere alle domande su dove ti trovi e su cosa hai intorno.
+        NSRemindersFullAccessUsageDescription: Serve per creare e leggere i promemoria quando lo chiedi a voce.
+        NSCalendarsFullAccessUsageDescription: Serve per creare e leggere gli appuntamenti quando lo chiedi a voce.
+        NSContactsUsageDescription: Serve per aprire WhatsApp sulla chat della persona a cui vuoi scrivere.
