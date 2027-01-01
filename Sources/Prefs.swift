@@ -17,6 +17,21 @@ enum Prefs {
     static let styleKey = "stile"
     static let modelKey = "modello"
     static let accentKey = "colore"
+    static let autoStartKey = "avvioAutomatico"
+    static let webKey = "ricercaInternet"
+    static let agendaKey = "promemoriaCalendario"
+    static let locationKey = "posizione"
+    static let contactsKey = "rubrica"
+    static let sentKey = "messaggiAperti"
+
+    private static func flag(_ key: String) -> Bool {
+        store.object(forKey: key) as? Bool ?? true
+    }
+
+    static var usesWeb: Bool { flag(webKey) }
+    static var usesAgenda: Bool { flag(agendaKey) }
+    static var usesLocation: Bool { flag(locationKey) }
+    static var usesContacts: Bool { flag(contactsKey) }
 
     static let defaultRate = 0.5
     static let defaultDetail = "dettagliate"
@@ -74,7 +89,8 @@ enum Prefs {
            let voice = AVSpeechSynthesisVoice(identifier: id) {
             return voice
         }
-        return AVSpeechSynthesisVoice(language: "it-IT")
+        // Senza una scelta si usa la voce italiana migliore tra quelle installate.
+        return italianVoices.first ?? AVSpeechSynthesisVoice(language: "it-IT")
     }
 
     /// Le voci italiane installate sull'iPhone, prima le migliori.
@@ -85,6 +101,9 @@ enum Prefs {
                 if first.quality.rawValue != second.quality.rawValue {
                     return first.quality.rawValue > second.quality.rawValue
                 }
+                // A parità di qualità, Emma viene prima.
+                let firstIsEmma = first.name.hasPrefix("Emma")
+                if firstIsEmma != second.name.hasPrefix("Emma") { return firstIsEmma }
                 return first.name < second.name
             }
     }

@@ -13,6 +13,12 @@ struct SettingsView: View {
     @AppStorage(Prefs.voiceKey) private var voiceID = ""
     @AppStorage(Prefs.rateKey) private var rate = Prefs.defaultRate
     @AppStorage(Prefs.accentKey) private var accentName = Prefs.defaultAccent
+    @AppStorage(Prefs.autoStartKey) private var autoStart = true
+
+    @AppStorage(Prefs.webKey) private var usesWeb = true
+    @AppStorage(Prefs.agendaKey) private var usesAgenda = true
+    @AppStorage(Prefs.locationKey) private var usesLocation = true
+    @AppStorage(Prefs.contactsKey) private var usesContacts = true
 
     @State private var key = ""
     @State private var voices = Prefs.italianVoices
@@ -28,6 +34,7 @@ struct SettingsView: View {
                 }
                 assistantSection
                 voiceSection
+                linksSection
                 appearanceSection
                 glassesSection
                 keySection
@@ -64,6 +71,7 @@ struct SettingsView: View {
             }
             TextField("Carattere, per esempio: dammi del tu e sii spiritoso", text: $style, axis: .vertical)
                 .lineLimit(2...5)
+            Toggle("Ascolta appena apro l'app", isOn: $autoStart)
         } header: {
             Text("Assistente")
         } footer: {
@@ -74,7 +82,7 @@ struct SettingsView: View {
     private var voiceSection: some View {
         Section {
             Picker("Voce", selection: $voiceID) {
-                Text("Automatica").tag("")
+                Text("Automatica (la migliore)").tag("")
                 ForEach(voices, id: \.identifier) { voice in
                     Text(Prefs.label(for: voice)).tag(voice.identifier)
                 }
@@ -94,8 +102,28 @@ struct SettingsView: View {
         } header: {
             Text("Voce")
         } footer: {
-            Text("Per voci più naturali, gratuite: Impostazioni dell'iPhone > Accessibilità > Contenuto letto ad alta voce > Voci > Italiano. Scarica una voce «migliorata» o «premium», poi riapri questa schermata.")
+            Text(hasNaturalVoice
+                ? "Per cambiare o aggiungere voci: Impostazioni dell'iPhone > Accessibilità > Contenuto letto ad alta voce > Voci > Italiano."
+                : "Adesso c'è solo la voce di base, che suona robotica. Scarica Emma, gratis: Impostazioni dell'iPhone > Accessibilità > Contenuto letto ad alta voce > Voci > Italiano > Emma, e scegli la versione più grande («premium» o «migliorata»). Poi riapri questa schermata.")
         }
+    }
+
+    private var linksSection: some View {
+        Section {
+            Toggle("Ricerca su internet", isOn: $usesWeb)
+            Toggle("Promemoria e calendario", isOn: $usesAgenda)
+            Toggle("Posizione", isOn: $usesLocation)
+            Toggle("Rubrica, per i messaggi", isOn: $usesContacts)
+        } header: {
+            Text("Collegamenti")
+        } footer: {
+            Text("La ricerca serve per meteo, notizie, orari e prezzi: ogni ricerca costa circa un centesimo in più. Con la posizione attiva, il luogo in cui ti trovi viene inviato ad Anthropic insieme a ogni domanda. La rubrica serve ad aprire WhatsApp sulla chat giusta: il numero resta sull'iPhone, a Claude arriva solo il nome trovato. Le modifiche valgono dalla prossima attivazione.")
+        }
+    }
+
+    /// Vero se sull'iPhone c'è almeno una voce italiana «migliorata» o «premium».
+    private var hasNaturalVoice: Bool {
+        voices.contains { $0.quality != .default }
     }
 
     private var appearanceSection: some View {

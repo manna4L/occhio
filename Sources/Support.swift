@@ -20,14 +20,19 @@ func waitUntil(seconds: Double, _ condition: () -> Bool) async throws -> Bool {
 
 /// La chiave API resta solo nel portachiavi di questo iPhone.
 enum KeyStore {
-    private static let query: [String: Any] = [
-        kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: "app.occhio.assistente",
-        kSecAttrAccount as String: "anthropic-api-key",
-    ]
+    static let claude = "anthropic-api-key"
 
-    static func load() -> String? {
-        var request = query
+
+    private static func query(_ account: String) -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "app.occhio.assistente",
+            kSecAttrAccount as String: account,
+        ]
+    }
+
+    static func load(_ account: String = claude) -> String? {
+        var request = query(account)
         request[kSecReturnData as String] = true
         var result: CFTypeRef?
         guard SecItemCopyMatching(request as CFDictionary, &result) == errSecSuccess,
@@ -35,10 +40,10 @@ enum KeyStore {
         return String(data: data, encoding: .utf8)
     }
 
-    static func save(_ key: String) -> Bool {
-        SecItemDelete(query as CFDictionary)
+    static func save(_ key: String, as account: String = claude) -> Bool {
+        SecItemDelete(query(account) as CFDictionary)
         guard !key.isEmpty else { return true }
-        var item = query
+        var item = query(account)
         item[kSecValueData as String] = Data(key.utf8)
         item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         return SecItemAdd(item as CFDictionary, nil) == errSecSuccess

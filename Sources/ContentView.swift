@@ -5,6 +5,7 @@ struct ContentView: View {
     let assistant: Assistant
     @AppStorage(Prefs.accentKey) private var accentName = Prefs.defaultAccent
     @AppStorage(Prefs.nameKey) private var name = Prefs.defaultName
+    @AppStorage(Prefs.autoStartKey) private var autoStart = true
     @State private var showSettings = false
     @Environment(\.openURL) private var openURL
 
@@ -22,6 +23,13 @@ struct ContentView: View {
                         Text(assistant.status)
                             .font(.title2.weight(.semibold))
                             .multilineTextAlignment(.center)
+                        if assistant.phase == .waiting, !assistant.heard.isEmpty {
+                            // Aiuta a capire come viene trascritto il nome.
+                            Text("Ho sentito: \(assistant.heard)")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                        }
                         if let error = assistant.errorMessage {
                             Label(error, systemImage: "exclamationmark.triangle.fill")
                                 .font(.callout)
@@ -38,6 +46,13 @@ struct ContentView: View {
                         if !assistant.answer.isEmpty {
                             Card(displayName, icon: "sparkles") {
                                 Text(assistant.answer).textSelection(.enabled)
+                                ForEach(assistant.sources) { source in
+                                    Link(destination: source.url) {
+                                        Label(source.title, systemImage: "link")
+                                            .font(.footnote)
+                                            .lineLimit(1)
+                                    }
+                                }
                             }
                         }
                     }
@@ -62,6 +77,12 @@ struct ContentView: View {
         }
         .preferredColorScheme(.dark)
         .tint(accent)
+        .task {
+            // All'apertura parte subito l'ascolto di "Ehi Claude", se è tutto pronto.
+            if autoStart, isReady, !assistant.isRunning {
+                assistant.start(handsFree: true)
+            }
+        }
     }
 
     private var background: some View {
@@ -163,14 +184,36 @@ struct ContentView: View {
         }
     }
 
+    /// Una piccola chat: i messaggi già aperti per questa persona e la bozza da correggere.
     private func draftCard(_ draft: Draft) -> some View {
-        Card(draft.recipient.isEmpty ? "Messaggio pronto" : "Messaggio per \(draft.recipient)", icon: "paperplane") {
-            Text(draft.text).textSelection(.enabled)
+        Card(draft.recipient.isEmpty ? "Nuovo messaggio" : draft.recipient, icon: "bubble.left.and.bubble.right") {
+            ForEach(assistant.history(for: draft.recipient)) { message in
+                bubble {
+                    Text(message.text)
+                    Text(message.date, format: .dateTime.day().month().hour().minute())
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .opacity(0.6)
+            }
+            bubble {
+                TextField(
+                    "Scrivi il messaggio",
+                    text: Binding(get: { draft.text }, set: { assistant.editDraft($0) }),
+                    axis: .vertical
+                )
+                .lineLimit(1...10)
+                Label("Bozza: tocca il testo per correggerlo", systemImage: "pencil")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
             HStack(spacing: 10) {
-                Button("WhatsApp") {
+                Button("Apri in WhatsApp") {
                     if let url = draft.whatsAppURL { openURL(url) }
+                    assistant.markDraftOpened()
                 }
                 .buttonStyle(.borderedProminent)
+                .disabled(draft.text.trimmed.isEmpty)
                 ShareLink(item: draft.text) {
                     Text("Altre app")
                 }
@@ -179,9 +222,24 @@ struct ContentView: View {
                 Button("Chiudi") { assistant.dismissDraft() }
                     .buttonStyle(.borderless)
             }
-            Text("Il messaggio non parte da solo: scegli la chat e tocca Invia.")
+            Text(draft.phone == nil
+                ? "Contatto non trovato in rubrica: in WhatsApp scegli la chat, poi tocca Invia."
+                : "WhatsApp si apre sulla chat di \(draft.recipient), con il testo già scritto: tocca Invia.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
+        }
+    }
+
+    /// Un fumetto allineato a destra, come i messaggi inviati in una chat.
+    private func bubble<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        HStack {
+            Spacer(minLength: 36)
+            VStack(alignment: .trailing, spacing: 4) {
+                content()
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(accent.opacity(0.28), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
     }
 }

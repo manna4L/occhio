@@ -14,16 +14,22 @@ final class Assistant {
     private(set) var status = "Pronto"
     private(set) var question = ""
     private(set) var answer = ""
+    /// Ciò che il riconoscimento vocale sta capendo in questo momento.
+    private(set) var heard = ""
     private(set) var draft: Draft?
+    private var sent = Assistant.loadSent()
     private(set) var errorMessage: String?
     private(set) var isRegistered = false
     private(set) var isRunning = false
     private(set) var hasKey = KeyStore.load() != nil
     private(set) var isCheckingKey = false
+    /// Le pagine web citate nell'ultima risposta.
+    private(set) var sources: [Source] = []
 
     @ObservationIgnored private var glasses: Glasses?
     @ObservationIgnored private let voice = VoiceIO()
     @ObservationIgnored private let claude = ClaudeClient()
+    @ObservationIgnored private let location = LocationFinder()
     @ObservationIgnored private var conversation: Task<Void, Never>?
     @ObservationIgnored private var preview: Task<Void, Never>?
 
@@ -37,6 +43,7 @@ final class Assistant {
         isRegistered = glasses.isRegistered
         glasses.onRegistrationChange = { [weak self] in self?.isRegistered = $0 }
         glasses.onVoiceLaunch = { [weak self] in self?.start() }
+        voice.onHeard = { [weak self] in self?.heard = $0 }
         glasses.startMonitoring()
     }
 
@@ -79,10 +86,38 @@ final class Assistant {
         draft = nil
     }
 
+    /// Corregge a mano il testo della bozza.
+    func editDraft(_ text: String) {
+        draft?.text = text
+    }
+
+    /// Gli ultimi messaggi aperti in WhatsApp per questa persona.
+    func history(for recipient: String) -> [SentMessage] {
+        guard !recipient.isEmpty else { return [] }
+        return Array(sent.filter { $0.recipient.caseInsensitiveCompare(recipient) == .orderedSame }.suffix(3))
+    }
+
+    /// Ricorda la bozza appena aperta in WhatsApp e la toglie dallo schermo.
+    func markDraftOpened() {
+        guard let draft, !draft.text.trimmed.isEmpty else { return }
+        sent.append(SentMessage(recipient: draft.recipient, text: draft.text.trimmed, date: Date()))
+        sent = Array(sent.suffix(60))
+        if let data = try? JSONEncoder().encode(sent) {
+            UserDefaults.standard.set(data, forKey: Prefs.sentKey)
+        }
+        self.draft = nil
+    }
+
+    private static func loadSent() -> [SentMessage] {
+        guard let data = UserDefaults.standard.data(forKey: Prefs.sentKey) else { return [] }
+        return (try? JSONDecoder().decode([SentMessage].self, from: data)) ?? []
+    }
+
     /// Fa sentire la voce scelta nelle Impostazioni.
     func previewVoice() {
         guard !isRunning, preview == nil else { return }
         preview = Task {
+            voice.prepareForPreview()
             try? await voice.speak("Ciao, sono \(Prefs.name). Questa è la mia voce.")
             preview = nil
         }
@@ -109,6 +144,7 @@ final class Assistant {
             }
             glasses.disconnect()
             voice.deactivate()
+            location.stop()
             claude.reset()
             show(.idle, "Pronto")
             isRunning = false
@@ -123,6 +159,10 @@ final class Assistant {
     private func run(with glasses: Glasses, handsFree: Bool) async throws {
         guard let key = KeyStore.load() else { throw AppError("Inserisci prima la chiave API.") }
         try await voice.requestPermissions()
+        // I permessi si chiedono adesso, con l'app sullo schermo.
+        if Prefs.usesAgenda { await Agenda.requestAccess() }
+        _ = await ContactBook.requestAccess()
+        location.start()
         show(.connecting, "Mi collego agli occhiali…")
         try await glasses.connect()
         // L'audio va attivato prima della fotocamera.
@@ -138,6 +178,7 @@ final class Assistant {
             // In attesa la fotocamera e la sessione con gli occhiali restano chiuse.
             glasses.disconnect()
             claude.reset()
+            heard = ""
             show(.waiting, "Di' «Ehi \(Prefs.name)»")
             let firstQuestion = try await voice.waitForWakePhrase()
             errorMessage = nil
@@ -154,31 +195,43 @@ final class Assistant {
 
     /// Domande e risposte, finché l'utente smette di parlare.
     private func converse(with glasses: Glasses, key: String, firstQuestion: String) async throws {
-        // La fotocamera si prepara mentre l'utente parla.
-        async let camera: Void = openCamera(of: glasses)
         var next = firstQuestion
-        show(.speaking, "Eccomi")
-        try await voice.speak(next.isEmpty ? "Dimmi" : "Vediamo")
+        var greeting: String? = next.isEmpty ? "Dimmi" : "Vediamo"
 
         while true {
+            // La fotocamera si prepara mentre l'utente parla.
+            async let camera: Void = openCamera(of: glasses)
+            if let text = greeting {
+                greeting = nil
+                show(.speaking, "Eccomi")
+                try await voice.speak(text)
+            }
             if next.isEmpty {
                 show(.listening, "Ti ascolto…")
-                guard let heard = try await voice.listen() else { return }
-                next = heard
+                heard = ""
+                guard let spoken = try await voice.listen() else { return }
+                next = spoken
             }
             let current = next
             next = ""
             question = current
             answer = ""
+            sources = []
             show(.looking, "Guardo…")
             try await camera
             let photo = try await glasses.takePhoto()
+            // Fotocamera spenta durante la risposta: il Bluetooth resta libero
+            // per la voce, che altrimenti può arrivare a scatti.
+            glasses.disconnect()
             show(.thinking, "\(Prefs.name) sta pensando…")
-            let reply = try await claude.ask(current, photo: photo, apiKey: key)
+            let place = await location.place()
+            let reply = try await claude.ask(current, photo: photo, place: place, apiKey: key)
             answer = reply.text
+            sources = reply.sources
             if let newDraft = reply.draft { draft = newDraft }
             show(.speaking, "Rispondo…")
-            try await voice.speak(reply.text)
+            // Dire "Ehi Claude" durante la risposta la interrompe.
+            try await voice.speak(reply.text, interruptible: true)
         }
     }
 

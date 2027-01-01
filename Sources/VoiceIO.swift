@@ -18,6 +18,11 @@ final class VoiceIO {
     private var lastChange = Date()
     private var finished = false
 
+    /// Riceve ciò che il riconoscimento vocale sta capendo, per mostrarlo sullo schermo.
+    var onHeard: ((String) -> Void)?
+    /// Vero mentre si ascolta, durante una risposta, se viene detto "Ehi Claude".
+    private var monitoring = false
+
     func requestPermissions() async throws {
         guard await AVAudioApplication.requestRecordPermission() else {
             throw AppError("Consenti l'uso del microfono nelle Impostazioni.")
@@ -126,9 +131,9 @@ final class VoiceIO {
         // "Claude" è un nome straniero: si accettano anche le trascrizioni più comuni.
         let name = Prefs.name
         let names = name.lowercased() == "claude"
-            ? "claude|claud|cloud|clod|clode|klod"
+            ? "claude|claud|claudio|cloud|clod|clode|clodi|klod|clot|glod"
             : NSRegularExpression.escapedPattern(for: name)
-        let pattern = #"\b(ehi|ehy|hey|hei|ei|ey|eh)[\s,.!]+("# + names + #")\b"#
+        let pattern = #"\b(ehi|ehy|hey|hei|ei|ey|eh|hai|ok|okay|ciao)[\s,.!]+("# + names + #")\b"#
         guard let match = text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) else {
             return nil
         }
@@ -167,25 +172,69 @@ final class VoiceIO {
                 if let text, !text.isEmpty, text != self.transcript {
                     self.transcript = text
                     self.lastChange = Date()
+                    self.onHeard?(text)
                 }
                 if isDone { self.finished = true }
             }
         }
     }
 
-    func speak(_ text: String) async throws {
+    /// Legge il testo ad alta voce. Con `interruptible`, dire "Ehi Claude"
+    /// ferma la lettura: in quel caso restituisce true.
+    @discardableResult
+    func speak(_ text: String, interruptible: Bool = false) async throws -> Bool {
+        // L'ascolto durante la lettura resta sull'iPhone, come per "Ehi Claude".
+        var listener: SFSpeechRecognizer?
+        if interruptible, let recognizer, recognizer.supportsOnDeviceRecognition {
+            listener = recognizer
+        }
+        defer {
+            if monitoring {
+                stopListening()
+                monitoring = false
+            }
+        }
+
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = Prefs.voice
         utterance.rate = Prefs.rate
         synthesizer.speak(utterance)
+        return try await waitForSpeech(
+            isSpeaking: { synthesizer.isSpeaking },
+            stop: { synthesizer.stopSpeaking(at: .immediate) },
+            listener: listener
+        )
+    }
+
+    /// Prepara l'audio per la prova della voce, fuori da una conversazione.
+    func prepareForPreview() {
+        try? session.setCategory(.playback, mode: .default)
+        try? session.setActive(true)
+    }
+
+    /// Aspetta la fine della lettura. Restituisce true se è stata interrotta con "Ehi Claude".
+    private func waitForSpeech(
+        isSpeaking: () -> Bool,
+        stop: () -> Void,
+        listener: SFSpeechRecognizer?
+    ) async throws -> Bool {
         do {
             repeat {
+                if let listener, !monitoring || finished {
+                    // Il riconoscimento si chiude da solo dopo circa un minuto: si riavvia.
+                    monitoring = (try? beginListening(with: listener)) != nil
+                }
                 try await Task.sleep(for: .milliseconds(150))
-            } while synthesizer.isSpeaking
+                if monitoring, Self.textAfterWakePhrase(in: transcript) != nil {
+                    stop()
+                    return true
+                }
+            } while isSpeaking()
         } catch {
-            synthesizer.stopSpeaking(at: .immediate)
+            stop()
             throw error
         }
+        return false
     }
 
     private func stopListening() {
