@@ -22,6 +22,7 @@ enum Prefs {
     static let agendaKey = "promemoriaCalendario"
     static let locationKey = "posizione"
     static let contactsKey = "rubrica"
+    static let lookKey = "guardaSempre"
     static let sentKey = "messaggiAperti"
 
     private static func flag(_ key: String) -> Bool {
@@ -32,6 +33,8 @@ enum Prefs {
     static var usesAgenda: Bool { flag(agendaKey) }
     static var usesLocation: Bool { flag(locationKey) }
     static var usesContacts: Bool { flag(contactsKey) }
+    /// Falso (predefinito): la foto si scatta solo quando la domanda lo richiede.
+    static var looksAlways: Bool { store.bool(forKey: lookKey) }
 
     static let defaultRate = 0.5
     static let defaultDetail = "dettagliate"

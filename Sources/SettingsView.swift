@@ -19,6 +19,7 @@ struct SettingsView: View {
     @AppStorage(Prefs.agendaKey) private var usesAgenda = true
     @AppStorage(Prefs.locationKey) private var usesLocation = true
     @AppStorage(Prefs.contactsKey) private var usesContacts = true
+    @AppStorage(Prefs.lookKey) private var looksAlways = false
 
     @State private var key = ""
     @State private var voices = Prefs.italianVoices
@@ -72,10 +73,11 @@ struct SettingsView: View {
             TextField("Carattere, per esempio: dammi del tu e sii spiritoso", text: $style, axis: .vertical)
                 .lineLimit(2...5)
             Toggle("Ascolta appena apro l'app", isOn: $autoStart)
+            Toggle("Guarda a ogni domanda", isOn: $looksAlways)
         } header: {
             Text("Assistente")
         } footer: {
-            Text("Lo chiami dicendo «Ehi» seguito dal nome. Scegli un nome facile da pronunciare in italiano. Le modifiche valgono dalla domanda successiva.")
+            Text("Lo chiami dicendo «Ehi» seguito dal nome. Scegli un nome facile da pronunciare in italiano. Con «Guarda a ogni domanda» spento, la fotocamera si accende solo quando chiedi di qualcosa che hai davanti. Le modifiche valgono dalla domanda successiva.")
         }
     }
 

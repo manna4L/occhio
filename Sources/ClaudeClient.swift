@@ -66,29 +66,27 @@ final class ClaudeClient {
         }
     }
 
-    func ask(_ question: String, photo: Data, place: Place?, apiKey: String) async throws -> Reply {
+    /// `photo` è la foto già scattata, se si guarda sempre. Altrimenti `look` scatta
+    /// una foto solo quando Claude la chiede.
+    func ask(
+        _ question: String,
+        photo: Data?,
+        look: (() async throws -> Data)?,
+        place: Place?,
+        apiKey: String
+    ) async throws -> Reply {
         if messages.count >= Self.maxMessages { reset() }
         if messages.isEmpty {
             model = Prefs.model
-            system = Self.systemPrompt()
-            tools = Self.makeTools(place: place)
+            system = Self.systemPrompt(onDemand: look != nil)
+            tools = Self.makeTools(place: place, canLook: look != nil)
         }
 
-        let userMessage: [String: Any] = [
-            "role": "user",
-            "content": [
-                [
-                    "type": "image",
-                    "source": [
-                        "type": "base64",
-                        "media_type": "image/jpeg",
-                        "data": try Self.prepare(photo).base64EncodedString(),
-                    ],
-                ],
-                ["type": "text", "text": Self.context(place: place)],
-                ["type": "text", "text": question],
-            ],
-        ]
+        var blocks: [[String: Any]] = []
+        if let photo { blocks.append(try Self.imageBlock(photo)) }
+        blocks.append(["type": "text", "text": Self.context(place: place)])
+        blocks.append(["type": "text", "text": question])
+        let userMessage: [String: Any] = ["role": "user", "content": blocks]
         var conversation = messages + [userMessage]
         var draft: Draft?
         var sources: [Source] = []
@@ -113,6 +111,28 @@ final class ClaudeClient {
             if stopReason == "tool_use", !calls.isEmpty {
                 var results: [[String: Any]] = []
                 for call in calls {
+                    if call["name"] as? String == "guarda", let look {
+                        var result: [String: Any] = [
+                            "type": "tool_result",
+                            "tool_use_id": call["id"] as? String ?? "",
+                        ]
+                        do {
+                            let image = try Self.imageBlock(try await look())
+                            let note: [String: Any] = [
+                                "type": "text",
+                                "text": "Foto scattata adesso dagli occhiali: è ciò che la persona ha davanti.",
+                            ]
+                            let parts: [[String: Any]] = [image, note]
+                            result["content"] = parts
+                        } catch is CancellationError {
+                            throw CancellationError()
+                        } catch {
+                            result["content"] = error.localizedDescription
+                            result["is_error"] = true
+                        }
+                        results.append(result)
+                        continue
+                    }
                     let outcome = await Self.run(call)
                     if let newDraft = outcome.draft { draft = newDraft }
                     var result: [String: Any] = [
@@ -140,6 +160,17 @@ final class ClaudeClient {
             )
         }
         throw AppError("Claude non ha dato una risposta.")
+    }
+
+    private static func imageBlock(_ photo: Data) throws -> [String: Any] {
+        [
+            "type": "image",
+            "source": [
+                "type": "base64",
+                "media_type": "image/jpeg",
+                "data": try prepare(photo).base64EncodedString(),
+            ],
+        ]
     }
 
     private static func text(in blocks: ArraySlice<[String: Any]>) -> String {
@@ -203,7 +234,7 @@ final class ClaudeClient {
         }
     }
 
-    private static func makeTools(place: Place?) -> [[String: Any]] {
+    private static func makeTools(place: Place?, canLook: Bool) -> [[String: Any]] {
         var tools: [[String: Any]] = [[
             "name": "prepara_messaggio",
             "description": """
@@ -222,6 +253,20 @@ final class ClaudeClient {
                 "required": ["testo"],
             ],
         ]]
+
+        if canLook {
+            tools.append([
+                "name": "guarda",
+                "description": """
+                    Scatta una foto con la fotocamera degli occhiali e ti mostra ciò che la persona ha davanti \
+                    in questo momento. Chiamalo solo quando la domanda riguarda qualcosa che si vede: «cosa sto \
+                    guardando?», «cos'è questo?», «leggimi questa scritta», «quanto costa?» davanti a un prodotto, \
+                    «guarda». Non chiamarlo per domande generali, ricerche, promemoria, messaggi o conversazione. \
+                    Per una nuova domanda su ciò che si vede, chiamalo di nuovo: la scena può essere cambiata.
+                    """,
+                "input_schema": ["type": "object", "properties": [String: Any]()] as [String: Any],
+            ])
+        }
 
         if Prefs.usesAgenda {
             let dateFormat = "Data e ora locali nel formato 2026-12-29T09:00, oppure solo la data 2026-12-29."
@@ -328,11 +373,14 @@ final class ClaudeClient {
     }
 
     /// Le istruzioni per Claude, costruite con le scelte fatte nelle Impostazioni.
-    private static func systemPrompt() -> String {
+    private static func systemPrompt(onDemand: Bool) -> String {
+        let sight = onDemand
+            ? "Non vedi nulla finché non usi lo strumento «guarda», che scatta una foto di ciò che la persona ha davanti: usalo solo quando la domanda lo richiede."
+            : "Ogni immagine mostra ciò che la persona sta guardando nel momento della domanda."
         var parts = [
             """
             Sei \(Prefs.name), un assistente vocale collegato a un paio di occhiali con fotocamera. \
-            Ogni immagine mostra ciò che la persona sta guardando nel momento della domanda. \
+            \(sight) \
             Rispondi in italiano, con frasi scorrevoli adatte a essere lette ad alta voce: \
             niente elenchi, simboli o formattazione.
             """,

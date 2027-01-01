@@ -199,8 +199,9 @@ final class Assistant {
         var greeting: String? = next.isEmpty ? "Dimmi" : "Vediamo"
 
         while true {
-            // La fotocamera si prepara mentre l'utente parla.
-            async let camera: Void = openCamera(of: glasses)
+            let always = Prefs.looksAlways
+            // Se si guarda sempre, la fotocamera si prepara mentre l'utente parla.
+            async let camera: Void = prepareCamera(of: glasses, ifNeeded: always)
             if let text = greeting {
                 greeting = nil
                 show(.speaking, "Eccomi")
@@ -209,7 +210,10 @@ final class Assistant {
             if next.isEmpty {
                 show(.listening, "Ti ascolto…")
                 heard = ""
-                guard let spoken = try await voice.listen() else { return }
+                guard let spoken = try await voice.listen() else {
+                    try await camera
+                    return
+                }
                 next = spoken
             }
             let current = next
@@ -217,15 +221,29 @@ final class Assistant {
             question = current
             answer = ""
             sources = []
-            show(.looking, "Guardo…")
             try await camera
-            let photo = try await glasses.takePhoto()
-            // Fotocamera spenta durante la risposta: il Bluetooth resta libero
-            // per la voce, che altrimenti può arrivare a scatti.
-            glasses.disconnect()
+
+            var photo: Data?
+            if always {
+                show(.looking, "Guardo…")
+                photo = try await glasses.takePhoto()
+                // Fotocamera spenta durante la risposta: il Bluetooth resta libero
+                // per la voce, che altrimenti può arrivare a scatti.
+                glasses.disconnect()
+            }
             show(.thinking, "\(Prefs.name) sta pensando…")
             let place = await location.place()
-            let reply = try await claude.ask(current, photo: photo, place: place, apiKey: key)
+            // La fotocamera si accende solo se Claude chiede di guardare.
+            var look: (() async throws -> Data)?
+            if !always {
+                look = { [weak self] in
+                    guard let self else { throw CancellationError() }
+                    return try await self.lookNow(with: glasses)
+                }
+            }
+            let reply = try await claude.ask(current, photo: photo, look: look, place: place, apiKey: key)
+            // Per sicurezza: la fotocamera non resta mai accesa durante la risposta.
+            glasses.disconnect()
             answer = reply.text
             sources = reply.sources
             if let newDraft = reply.draft { draft = newDraft }
@@ -233,6 +251,20 @@ final class Assistant {
             // Dire "Ehi Claude" durante la risposta la interrompe.
             try await voice.speak(reply.text, interruptible: true)
         }
+    }
+
+    /// Accende la fotocamera, scatta una foto e la spegne subito.
+    private func lookNow(with glasses: Glasses) async throws -> Data {
+        show(.looking, "Guardo…")
+        defer { glasses.disconnect() }
+        try await openCamera(of: glasses)
+        let photo = try await glasses.takePhoto()
+        show(.thinking, "\(Prefs.name) sta pensando…")
+        return photo
+    }
+
+    private func prepareCamera(of glasses: Glasses, ifNeeded needed: Bool) async throws {
+        if needed { try await openCamera(of: glasses) }
     }
 
     private func openCamera(of glasses: Glasses) async throws {
